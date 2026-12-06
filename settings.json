@@ -3,7 +3,7 @@
     "npm:@demigodmode/pi-web-agent"
   ],
   "lastChangelogVersion": "1.8.0",
-  "defaultProvider": "openai-codex",
+  "defaultProvider": "anthropic",
   "hideThinkingBlock": false,
   "theme": "dark",
   "warnings": {
@@ -15,7 +15,7 @@
   "followUpMode": "all",
   "steeringMode": "all",
   "quietStartup": true,
-  "defaultModel": "gpt-5.6-sol",
+  "defaultModel": "claude-opus-4-5",
   "defaultThinkingLevel": "medium",
   "modelThinkingLevels": {
     "openrouter/openai/gpt-5.6-sol": "high",

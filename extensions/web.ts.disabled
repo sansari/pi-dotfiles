@@ -1,9 +1,11 @@
 // Global "browser" extension for pi.
 // Gives the agent two tools, with no external dependencies:
-//   - web_search: search the web (DuckDuckGo HTML endpoint, no API key)
+//   - web_search: search the web (Brave Search, no API key)
 //   - web_fetch:  fetch a URL and return readable markdown/text (or raw HTML)
 //
 // Lives in ~/.pi/agent/extensions/ so it loads for every `pi` run, all projects.
+//
+// Updated: Switched from DuckDuckGo (now blocks with CAPTCHA) to Brave Search.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -101,21 +103,51 @@ interface SearchResult {
   snippet: string;
 }
 
-function parseDuckDuckGo(html: string, count: number): SearchResult[] {
+function parseBraveSearch(html: string, count: number): SearchResult[] {
   const results: SearchResult[] = [];
-  const blocks = html.split(/<div[^>]*class="[^"]*\bresult\b[^"]*"/i).slice(1);
-  for (const block of blocks) {
-    const a = block.match(/<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
-    if (!a) continue;
-    let url = decode(a[1]);
-    const uddg = url.match(/[?&]uddg=([^&]+)/);
-    if (uddg) url = decodeURIComponent(uddg[1]);
-    const title = strip(a[2]);
-    const snipMatch = block.match(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
-    const snippet = snipMatch ? strip(snipMatch[1]) : "";
-    if (title && url) results.push({ title, url, snippet });
-    if (results.length >= count) break;
+  
+  // Brave embeds search data in a script tag as JSON
+  // Look for the data pattern in the page
+  const dataMatch = html.match(/"web":\{"type":"search"[^}]*,"results":\[(.*?)\],"mutated_by_goggles"/);
+  if (!dataMatch) {
+    // Fallback: try to parse from simpler patterns
+    const titleMatches = html.matchAll(/"title":"([^"]+)","url":"([^"]+)"[^}]*"description":"([^"]*)"/g);
+    for (const m of titleMatches) {
+      const title = decode(m[1].replace(/\\u003C[^>]*\\u003E/g, "").replace(/\\u0026/g, "&"));
+      let url = m[2];
+      // Handle Brave's redirect URLs
+      if (url.startsWith("/go/v1/")) {
+        // Skip redirect URLs without the actual destination
+        continue;
+      }
+      const snippet = decode(m[3].replace(/\\u003C[^>]*\\u003E/g, "").replace(/\\u0026/g, "&").replace(/<[^>]+>/g, ""));
+      if (title && url && !results.some(r => r.url === url)) {
+        results.push({ title, url, snippet });
+      }
+      if (results.length >= count) break;
+    }
+    return results;
   }
+  
+  // Parse individual result objects from the matched array content
+  try {
+    // Extract individual result objects
+    const resultsStr = "[" + dataMatch[1] + "]";
+    // This is fragile but avoids pulling in a JSON parser for incomplete data
+    const urlMatches = html.matchAll(/\{"title":"([^"]+)"[^}]*?"url":"(https?:\/\/[^"]+)"[^}]*?"description":"([^"]*)"/g);
+    for (const m of urlMatches) {
+      const title = m[1].replace(/\\u003C[^>]*\\u003E/g, "").replace(/\\u0026/g, "&");
+      const url = m[2];
+      const snippet = m[3].replace(/\\u003C[^>]*\\u003E/g, "").replace(/\\u0026/g, "&");
+      if (title && url && !results.some(r => r.url === url)) {
+        results.push({ title: decode(title), url, snippet: decode(snippet) });
+      }
+      if (results.length >= count) break;
+    }
+  } catch {
+    // Fallback parsing failed
+  }
+  
   return results;
 }
 
@@ -136,12 +168,21 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_id, params, signal) {
       const count = params.count ?? 8;
-      const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(params.query)}`;
-      const { status, body } = await httpGet(endpoint, signal);
+      const endpoint = `https://search.brave.com/search?q=${encodeURIComponent(params.query)}`;
+      const { status, body } = await httpGet(endpoint, signal, {
+        headers: {
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+      });
       if (status >= 400) {
         return { content: [{ type: "text", text: `Search failed: HTTP ${status}` }], isError: true, details: {} };
       }
-      const results = parseDuckDuckGo(body, count);
+      // Check for CAPTCHA/block page
+      if (body.includes("Verifying your browser") || body.includes("captcha")) {
+        return { content: [{ type: "text", text: `Search blocked by anti-bot protection. Try again later.` }], isError: true, details: {} };
+      }
+      const results = parseBraveSearch(body, count);
       if (results.length === 0) {
         return { content: [{ type: "text", text: `No results for "${params.query}".` }], details: { results } };
       }
